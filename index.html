@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>基因體親緣動力學 Genomic Phylodynamics</title>
+<style>
+:root{--bg:#0c1222;--card:#16203a;--ink:#e5eaf5;--mut:#93a4c3;--acc:#a78bfa;--acc2:#34d399;--warn:#fbbf24;--line:#2a3a5f}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:linear-gradient(160deg,#0c1222,#1e1b4b 60%,#0c1222);color:var(--ink);line-height:1.55}
+.wrap{max-width:1080px;margin:0 auto;padding:16px}
+header{padding:22px 4px 8px}h1{margin:0;font-size:clamp(1.5rem,5vw,2.4rem)}h1 .en{color:var(--acc);font-size:.55em;display:block;letter-spacing:.04em}
+.sub{color:var(--mut);max-width:780px}.badge{display:inline-block;background:#3b0764;color:#e9d5ff;border:1px solid #6d28d9;border-radius:999px;padding:2px 10px;font-size:.8rem;margin-top:6px}
+.grid{display:grid;grid-template-columns:1fr;gap:14px;margin-top:14px}@media(min-width:860px){.grid{grid-template-columns:360px 1fr}}
+.card{background:rgba(22,32,58,.94);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.card h2{margin:0 0 10px;font-size:1.05rem;color:var(--acc)}
+label{display:block;font-size:.88rem;color:var(--mut);margin:10px 0 2px}
+input[type=range]{width:100%;accent-color:var(--acc)}
+input[type=number],select{width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:#0a0f1e;color:var(--ink)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}.val{color:var(--ink);font-weight:600}
+button{background:var(--acc);color:#2e1065;border:0;border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer;width:100%;margin-top:14px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.stat{background:#0a0f1e;border:1px solid var(--line);border-radius:10px;padding:10px}
+.stat .k{font-size:.78rem;color:var(--mut)}.stat .v{font-size:1.2rem;font-weight:700}
+canvas{width:100%;height:auto;display:block;background:#0a0f1e;border:1px solid var(--line);border-radius:10px;margin-top:10px}
+.note{color:var(--mut);font-size:.86rem}
+footer{color:var(--mut);font-size:.82rem;padding:20px 4px 34px;border-top:1px solid var(--line);margin-top:18px}
+pre{background:#0a0f1e;border:1px solid var(--line);border-radius:10px;padding:10px;overflow-x:auto;font-size:.72rem;color:#c4b5fd}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>基因體親緣動力學<span class="en">GENOMIC PHYLODYNAMICS</span></h1>
+<p class="sub">從病毒基因序列的突變累積重建傳播樹並估計有效族群大小 Ne(t) 變化：以 coalescent 理論向後模擬譜系合併、沿樹演化合成序列，再以 root-to-tip 分子鐘迴歸校準突變率、鄰接法（NJ）重建樹、skyline 法估計 Ne。</p>
+<span class="badge">合成序列 · 示意參數 · 非官方預測</span>
+</header>
+
+<div class="grid">
+<section class="card" aria-label="參數">
+<h2>模擬參數（合成）</h2>
+<label>樣本數（序列數）= <span class="val" id="vN"></span></label>
+<input type="range" id="ntip" min="8" max="80" step="1" value="36">
+<label>序列長度（bp）= <span class="val" id="vL"></span></label>
+<input type="range" id="seqlen" min="200" max="5000" step="100" value="1500">
+<label>突變率 μ（每位點每年 ×10⁻³）= <span class="val" id="vMu"></span></label>
+<input type="range" id="mu" min="0.2" max="5" step="0.1" value="1.2">
+<label>採樣時間跨度（年）= <span class="val" id="vSpan"></span></label>
+<input type="range" id="span" min="0.5" max="8" step="0.5" value="4">
+<label>族群情境 Ne(t)</label>
+<select id="scenario">
+<option value="growth">指數成長（近期擴張）</option>
+<option value="constant">恆定族群</option>
+<option value="bottleneck">瓶頸後恢復</option>
+<option value="decline">近期衰退</option>
+</select>
+<label>基準有效族群 Ne₀ = <span class="val" id="vNe"></span></label>
+<input type="range" id="ne0" min="0.2" max="10" step="0.1" value="2">
+<div class="row">
+<div><label>隨機種子</label><input type="number" id="seed" value="42"></div>
+<div><label>skyline 分組數</label><input type="number" id="skyG" min="2" max="12" value="5"></div>
+</div>
+<button id="run">重新模擬與重建</button>
+<p class="note">coalescent：k 條譜系的合併速率為 C(k,2)/Ne(t)，等待時間服從指數分布（時變 Ne 以 thinning／時間變換處理）。序列沿分支以 JC69 模型演化：每位點突變機率 1−exp(−μ·Δt·…)，突變至其餘三種鹼基之一。</p>
+</section>
+
+<section>
+<div class="card">
+<h2>分子鐘與 tMRCA</h2>
+<div class="stats">
+<div class="stat"><div class="k">真實 μ（×10⁻³/位點/年）</div><div class="v" id="sMuTrue">—</div></div>
+<div class="stat"><div class="k">root-to-tip 估計 μ̂</div><div class="v" id="sMuHat">—</div></div>
+<div class="stat"><div class="k">迴歸 R²</div><div class="v" id="sR2">—</div></div>
+<div class="stat"><div class="k">真實 tMRCA（年前）</div><div class="v" id="sTmrcaTrue">—</div></div>
+<div class="stat"><div class="k">估計 tMRCA（年前）</div><div class="v" id="sTmrcaHat">—</div></div>
+<div class="stat"><div class="k">NJ 樹 vs 真樹（RF 距離）</div><div class="v" id="sRF">—</div></div>
+</div>
+<canvas id="rtt" width="720" height="300" aria-label="root-to-tip 迴歸圖"></canvas>
+<p class="note">root-to-tip：每條序列與根的遺傳距離（JC69 校正）對採樣時間作最小平方法迴歸；斜率即突變率，x 截距即最近共同祖先時間。</p>
+</div>
+<div class="card" style="margin-top:14px">
+<h2>傳播樹（真實 coalescent 譜系）</h2>
+<canvas id="tree" width="720" height="460" aria-label="親緣樹"></canvas>
+<p class="note">橫軸為時間（年前 → 現在）；葉尖為採樣序列。NJ 重建樹以 Hamming 距離 + JC69 校正建構，RF 距離比較其與真樹的內部分割一致性（0 = 完全一致）。</p>
+</div>
+<div class="card" style="margin-top:14px">
+<h2>Skyline：有效族群大小 Ne(t) 估計</h2>
+<canvas id="sky" width="720" height="300" aria-label="skyline 圖"></canvas>
+<p class="note">紫色階梯：skyline 估計 N̂e = C(k,2)·Δt /（區間內合併事件數）；綠色曲線：真實 Ne(t)。Ne 以「年」為單位（譜系年）。</p>
+<h2 style="margin-top:14px">合成序列片段（前 4 條，前 90 bp）</h2>
+<pre id="seqPreview">—</pre>
+</div>
+</section>
+</div>
+
+<footer>
+<p><strong>免責聲明：</strong>本頁為非營利教育用途之互動示範，序列、傳播樹與參數全為合成示意資料／示意參數，非真實病原基因體、非官方預測，亦不構成疫情研判或公共衛生建議。</p>
+<p>方法概念：Kingman coalescent、JC69 鹼基取代模型、鄰接法（Saitou &amp; Nei）、root-to-tip 分子鐘迴歸、coalescent skyline 估計（Pybus 等）。簡化假設：無重組、無選擇、嚴格分子鐘、隨機交配族群。</p>
+</footer>
+</div>
+
+<script>
+"use strict";
+/* ---------- RNG ---------- */
+function mulberry32(seed){var a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;
+  var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;
+  return((t^t>>>14)>>>0)/4294967296;};}
+function randExp(rng,rate){return -Math.log(1-rng())/rate;}
+
+/* ---------- Ne(t) scenarios: t = years before present ---------- */
+function makeNe(scenario,ne0){
+  return function(t){
+    if(scenario==="constant")return ne0;
+    if(scenario==="growth")return ne0*Math.exp(-0.9*t);       // smaller in past
+    if(scenario==="decline")return ne0*Math.exp(0.7*t);       // larger in past
+    if(scenario==="bottleneck"){ // dip around 2 years ago
+      return ne0*(0.12+0.88/(1+Math.exp(-(Math.abs(t-2)-0.35)*6)));
+    }
+    return ne0;
+  };
+}
+/* Coalescent with heterochronous sampling.
+   tips: [{id,time}] time = years before present (0 = now, larger = older).
+   Going backward, lineages appear at their sampling times; between events
+   total coalescence rate = C(k,2)/Ne(t). Time-varying Ne handled by
+   integrating hazard in small steps (deterministic quadrature + inversion). */
+function simulateCoalescent(tips,neFn,rng){
+  var sorted=tips.slice().sort(function(a,b){return a.time-b.time;});
+  var lineages=[],events=[],idx=0,t=0,guard=0;
+  var nodes={}; tips.forEach(function(tp){nodes[tp.id]={id:tp.id,time:tp.time,children:[]};});
+  var nextId=tips.length;
+  function addTipsUpTo(time){
+    while(idx<sorted.length&&sorted[idx].time<=time+1e-12){
+      lineages.push(nodes[sorted[idx].id]);idx++;
+    }
+  }
+  addTipsUpTo(0);
+  while((lineages.length>1||idx<sorted.length)&&guard++<100000){
+    var nextTipTime=idx<sorted.length?sorted[idx].time:Infinity;
+    if(lineages.length<2){t=Math.max(t,nextTipTime);addTipsUpTo(t);continue;}
+    var k=lineages.length,pairs=k*(k-1)/2;
+    var target=randExp(rng,1); // cumulative hazard to accumulate
+    // integrate hazard pairs/Ne(s) from t forward in steps
+    var s=t,acc=0,dt=0.005,coalesceAt=Infinity;
+    while(s<nextTipTime&&s<t+200){
+      var h=pairs/neFn(s);
+      if(acc+h*dt>=target){coalesceAt=s+(target-acc)/h;break;}
+      acc+=h*dt;s+=dt;
+    }
+    if(coalesceAt===Infinity||coalesceAt>nextTipTime){
+      t=nextTipTime;addTipsUpTo(t);continue;
+    }
+    t=coalesceAt;
+    var i=Math.floor(rng()*k),j=Math.floor(rng()*(k-1));if(j>=i)j++;
+    var a=lineages[i],b=lineages[j];
+    var parent={id:nextId++,time:t,children:[a,b]};
+    nodes[parent.id]=parent;
+    events.push({time:t,k:k});
+    lineages=lineages.filter(function(_,x){return x!==i&&x!==j;});
+    lineages.push(parent);
+  }
+  var root=lineages[0];
+  return {root:root,events:events,tmrca:root?root.time:NaN,nodes:nodes};
+}
+/* ---------- sequence evolution (JC69) ---------- */
+var BASES="ACGT";
+function evolveSequences(root,tips,L,mu,rng){
+  var rootSeq=new Uint8Array(L);
+  for(var i=0;i<L;i++)rootSeq[i]=Math.floor(rng()*4);
+  var seqs={};
+  (function walk(node,seq){
+    if(!node.children||node.children.length===0){seqs[node.id]=seq;return;}
+    node.children.forEach(function(ch){
+      var branch=Math.max(0,node.time-ch.time); // years
+      // JC69: P(same)=1/4+3/4 exp(-4/3 mu t); else each other base equally
+      var pSame=0.25+0.75*Math.exp(-4/3*mu*branch);
+      var child=new Uint8Array(L);
+      for(var s=0;s<L;s++){
+        if(rng()<pSame)child[s]=seq[s];
+        else{var o=Math.floor(rng()*3);if(o>=seq[s])o++;child[s]=o;}
+      }
+      walk(ch,child);
+    });
+  })(root,rootSeq);
+  return {rootSeq:rootSeq,seqs:seqs};
+}
+function hamming(a,b){var d=0;for(var i=0;i<a.length;i++)if(a[i]!==b[i])d++;return d/a.length;}
+function jc69Distance(p){
+  if(p>=0.75)return Infinity;
+  return -0.75*Math.log(1-4*p/3);
+}
+function seqToString(seq,maxLen){
+  var s="",n=Math.min(seq.length,maxLen||seq.length);
+  for(var i=0;i<n;i++)s+=BASES[seq[i]];
+  return s;
+}
+/* root-to-tip distances from true root sequence */
+function rootToTip(rootSeq,seqs,tips,presentYear){
+  return tips.map(function(tp){
+    var p=hamming(rootSeq,seqs[tp.id]);
+    return {id:tp.id,time:tp.time,year:presentYear-tp.time,p:p,dist:jc69Distance(Math.min(p,0.749))};
+  });
+}
+function linearRegression(xs,ys){
+  var n=xs.length,mx=0,my=0,i;
+  for(i=0;i<n;i++){mx+=xs[i];my+=ys[i];}mx/=n;my/=n;
+  var sxy=0,sxx=0,syy=0;
+  for(i=0;i<n;i++){sxy+=(xs[i]-mx)*(ys[i]-my);sxx+=(xs[i]-mx)*(xs[i]-mx);syy+=(ys[i]-my)*(ys[i]-my);}
+  var slope=sxx>0?sxy/sxx:0,intercept=my-slope*mx;
+  var r2=(sxx>0&&syy>0)?(sxy*sxy)/(sxx*syy):0;
+  return {slope:slope,intercept:intercept,r2:r2,xIntercept:slope!==0?-intercept/slope:NaN};
+}
+/* ---------- Neighbor joining ---------- */
+function neighborJoining(dist,labels){
+  var n=labels.length;
+  var nodes=labels.map(function(lb,i){return {id:i,label:lb,children:[],len:0};});
+  var D=dist.map(function(r){return r.slice();});
+  var active=nodes.map(function(_,i){return i;});
+  var nextId=n;
+  var store={};nodes.forEach(function(nd){store[nd.id]=nd;});
+  while(active.length>2){
+    var m=active.length,r=new Array(m).fill(0),i,j;
+    for(i=0;i<m;i++)for(j=0;j<m;j++)r[i]+=D[active[i]][active[j]];
+    var best=Infinity,bi=0,bj=1;
+    for(i=0;i<m;i++)for(j=i+1;j<m;j++){
+      var q=(m-2)*D[active[i]][active[j]]-r[i]-r[j];
+      if(q<best){best=q;bi=i;bj=j;}
+    }
+    var a=active[bi],b=active[bj],dab=D[a][b];
+    var la=0.5*dab+(r[bi]-r[bj])/(2*(m-2)),lb=dab-la;
+    store[a].len=Math.max(0,la);store[b].len=Math.max(0,lb);
+    var parent={id:nextId++,label:null,children:[store[a],store[b]],len:0};
+    store[parent.id]=parent;
+    // extend D
+    D.forEach(function(row){row.push(0);});
+    var newRow=new Array(D.length+1).fill(0);D.push(newRow);
+    var u=parent.id;
+    active.forEach(function(c){var d=0.5*(D[a][c]+D[b][c]-dab);D[u][c]=d;D[c][u]=d;});
+    D[u][u]=0;
+    active=active.filter(function(c){return c!==a&&c!==b;});
+    active.push(u);
+  }
+  var root={id:nextId,label:null,children:[store[active[0]],store[active[1]]],len:0};
+  store[active[0]].len=Math.max(0,D[active[0]][active[1]]/2);
+  store[active[1]].len=store[active[0]].len;
+  return root;
+}
+/* splits of a tree (canonical bipartitions of leaf labels) */
+function treeSplits(root,leafLabels){
+  var all=new Set(leafLabels),splits=new Set();
+  (function walk(node){
+    if(!node.children||node.children.length===0)return [node.label];
+    var leaves=[];
+    node.children.forEach(function(c){leaves=leaves.concat(walk(c));});
+    if(leaves.length>1&&leaves.length<all.size){
+      var s1=leaves.slice().sort().join(",");
+      var rest=leafLabels.filter(function(x){return leaves.indexOf(x)<0;}).sort().join(",");
+      splits.add(s1<rest?s1:rest);
+    }
+    return leaves;
+  })(root);
+  return splits;
+}
+function robinsonFoulds(rootA,rootB,leafLabels){
+  var A=treeSplits(rootA,leafLabels),B=treeSplits(rootB,leafLabels),diff=0;
+  A.forEach(function(s){if(!B.has(s))diff++;});
+  B.forEach(function(s){if(!A.has(s))diff++;});
+  return diff;
+}
+/* convert coalescent tree to labelled tree for split comparison */
+function labelTree(node){
+  if(!node.children||node.children.length===0)return {label:"S"+node.id,children:[]};
+  return {label:null,children:node.children.map(labelTree)};
+}
+/* ---------- skyline Ne estimate ---------- */
+function skylineEstimate(events,groups){
+  // events sorted by time ascending (present -> past); group consecutive intervals
+  var ev=events.slice().sort(function(a,b){return a.time-b.time;});
+  if(ev.length===0)return [];
+  groups=Math.max(1,Math.min(groups,ev.length));
+  var per=Math.ceil(ev.length/groups),out=[],prevT=0;
+  for(var g=0;g<ev.length;g+=per){
+    var chunk=ev.slice(g,g+per);
+    // sum over intervals C(k,2)*dt ; k = lineages before each event
+    var sum=0,t0=prevT;
+    chunk.forEach(function(e){sum+=e.k*(e.k-1)/2*(e.time-t0);t0=e.time;});
+    var ne=sum/chunk.length; // MLE: total pair-time / events
+    out.push({tStart:prevT,tEnd:chunk[chunk.length-1].time,ne:ne,events:chunk.length});
+    prevT=chunk[chunk.length-1].time;
+  }
+  return out;
+}
+
+/* ---------- full pipeline ---------- */
+function runPipeline(o){
+  var rng=mulberry32(o.seed);
+  var tips=[];
+  for(var i=0;i<o.nTip;i++)tips.push({id:i,time:rng()*o.span});
+  var neFn=makeNe(o.scenario,o.ne0);
+  var coal=simulateCoalescent(tips,neFn,rng);
+  var evo=evolveSequences(coal.root,tips,o.seqLen,o.mu,rng);
+  var presentYear=2026;
+  var rtt=rootToTip(evo.rootSeq,evo.seqs,tips,presentYear);
+  var reg=linearRegression(rtt.map(function(d){return d.year;}),rtt.map(function(d){return d.dist;}));
+  // NJ from pairwise JC69 distances
+  var labels=tips.map(function(tp){return "S"+tp.id;});
+  var D=tips.map(function(a){return tips.map(function(b){
+    if(a.id===b.id)return 0;
+    var p=hamming(evo.seqs[a.id],evo.seqs[b.id]);
+    return jc69Distance(Math.min(p,0.749));
+  });});
+  var nj=neighborJoining(D,labels);
+  var rf=robinsonFoulds(labelTree(coal.root),nj,labels);
+  var sky=skylineEstimate(coal.events,o.skyGroups);
+  return {tips:tips,coal:coal,evo:evo,rtt:rtt,reg:reg,nj:nj,rf:rf,sky:sky,neFn:neFn,
+          muHat:reg.slope,tmrcaHat:presentYear-reg.xIntercept,tmrcaTrue:coal.tmrca};
+}
+
+/* ---------- UI ---------- */
+function $(id){return document.getElementById(id);}
+var state=null;
+function ctx2d(id){var cv=$(id);if(!cv)return null;
+  try{return cv.getContext&&cv.getContext("2d");}catch(e){return null;}}
+function drawRTT(res){
+  var ctx=ctx2d("rtt");if(!ctx)return;
+  var cv=$("rtt"),W=cv.width,H=cv.height,pL=52,pB=34,pT=14,pR=14;
+  ctx.clearRect(0,0,W,H);ctx.font="12px system-ui";
+  var xs=res.rtt.map(function(d){return d.year;}),ys=res.rtt.map(function(d){return d.dist;});
+  var x0=Math.min.apply(null,xs.concat([2026-res.tmrcaTrue])),x1=2026.2;
+  var y1=Math.max.apply(null,ys)*1.15||0.01;
+  function X(x){return pL+(W-pL-pR)*(x-x0)/(x1-x0);}
+  function Y(y){return H-pB-(H-pB-pT)*y/y1;}
+  ctx.strokeStyle="#2a3a5f";ctx.fillStyle="#93a4c3";
+  ctx.beginPath();ctx.moveTo(pL,pT);ctx.lineTo(pL,H-pB);ctx.lineTo(W-pR,H-pB);ctx.stroke();
+  ctx.fillText(x0.toFixed(1),pL-8,H-12);ctx.fillText("2026",W-pR-30,H-12);
+  ctx.fillText(y1.toFixed(3),6,pT+4);ctx.fillText("遺傳距離",6,pT+20);
+  // regression line
+  ctx.beginPath();ctx.strokeStyle="#f472b6";ctx.lineWidth=2;
+  ctx.moveTo(X(x0),Y(Math.max(0,res.reg.slope*x0+res.reg.intercept)));
+  ctx.lineTo(X(x1),Y(res.reg.slope*x1+res.reg.intercept));ctx.stroke();
+  ctx.fillStyle="#a78bfa";
+  res.rtt.forEach(function(d){ctx.beginPath();ctx.arc(X(d.year),Y(d.dist),3.5,0,7);ctx.fill();});
+}
+function drawTree(res){
+  var ctx=ctx2d("tree");if(!ctx)return;
+  var cv=$("tree"),W=cv.width,H=cv.height,pL=16,pR=60,pT=12,pB=26;
+  ctx.clearRect(0,0,W,H);ctx.font="11px system-ui";
+  var leaves=[];
+  (function collect(n){if(!n.children.length)leaves.push(n);else n.children.forEach(collect);})(res.coal.root);
+  var yOf={},rowH=(H-pT-pB)/Math.max(1,leaves.length);
+  leaves.forEach(function(lf,i){yOf[lf.id]=pT+rowH*(i+0.5);});
+  var tMax=res.coal.tmrca*1.05||1;
+  function X(t){return W-pR-(W-pL-pR)*t/tMax;} // t years ago; present at right
+  ctx.strokeStyle="#2a3a5f";ctx.fillStyle="#93a4c3";
+  ctx.beginPath();ctx.moveTo(pL,H-pB);ctx.lineTo(W-pR,H-pB);ctx.stroke();
+  ctx.fillText(res.coal.tmrca.toFixed(1)+" 年前（tMRCA）",pL,H-8);
+  ctx.fillText("現在",W-pR-8,H-8);
+  (function draw(node){
+    var ys=node.children.map(draw);
+    var y=node.children.length?ys.reduce(function(a,b){return a+b;},0)/ys.length:yOf[node.id];
+    if(node.children.length){
+      ctx.strokeStyle="#a78bfa";ctx.lineWidth=1.4;
+      node.children.forEach(function(ch,i){
+        ctx.beginPath();
+        ctx.moveTo(X(node.time),y);ctx.lineTo(X(node.time),ys[i]);ctx.lineTo(X(ch.time),ys[i]);
+        ctx.stroke();
+      });
+      ctx.fillStyle="#34d399";ctx.beginPath();ctx.arc(X(node.time),y,2.4,0,7);ctx.fill();
+    }else{
+      ctx.fillStyle="#e5eaf5";ctx.beginPath();ctx.arc(X(node.time),y,2.6,0,7);ctx.fill();
+      ctx.fillStyle="#93a4c3";ctx.fillText("S"+node.id,X(node.time)+5,y+3);
+    }
+    return y;
+  })(res.coal.root);
+}
+function drawSky(res){
+  var ctx=ctx2d("sky");if(!ctx)return;
+  var cv=$("sky"),W=cv.width,H=cv.height,pL=52,pB=34,pT=14,pR=14;
+  ctx.clearRect(0,0,W,H);ctx.font="12px system-ui";
+  var tMax=res.coal.tmrca||1;
+  var yMax=0.1;
+  res.sky.forEach(function(s){yMax=Math.max(yMax,s.ne);});
+  for(var t=0;t<=tMax;t+=tMax/40)yMax=Math.max(yMax,res.neFn(t));
+  yMax*=1.2;
+  function X(t){return W-pR-(W-pL-pR)*t/tMax;}
+  function Y(y){return H-pB-(H-pB-pT)*y/yMax;}
+  ctx.strokeStyle="#2a3a5f";ctx.fillStyle="#93a4c3";
+  ctx.beginPath();ctx.moveTo(pL,pT);ctx.lineTo(pL,H-pB);ctx.lineTo(W-pR,H-pB);ctx.stroke();
+  ctx.fillText(tMax.toFixed(1)+" 年前",pL,H-12);ctx.fillText("現在",W-pR-26,H-12);
+  ctx.fillText("Ne",8,pT+4);
+  // true Ne
+  ctx.beginPath();ctx.strokeStyle="#34d399";ctx.lineWidth=2;
+  for(var s=0;s<=60;s++){var tt=tMax*s/60;var x=X(tt),y=Y(res.neFn(tt));
+    if(s===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}
+  ctx.stroke();
+  // skyline steps
+  ctx.beginPath();ctx.strokeStyle="#a78bfa";ctx.lineWidth=2.4;
+  res.sky.forEach(function(seg){
+    ctx.moveTo(X(seg.tStart),Y(seg.ne));ctx.lineTo(X(seg.tEnd),Y(seg.ne));
+  });
+  ctx.stroke();
+}
+function compute(){
+  var o={nTip:parseInt($("ntip").value,10),seqLen:parseInt($("seqlen").value,10),
+    mu:parseFloat($("mu").value)/1000,span:parseFloat($("span").value),
+    scenario:$("scenario").value,ne0:parseFloat($("ne0").value),
+    seed:parseInt($("seed").value,10)||1,skyGroups:parseInt($("skyG").value,10)||5};
+  $("vN").textContent=o.nTip;$("vL").textContent=o.seqLen;
+  $("vMu").textContent=(o.mu*1000).toFixed(1);$("vSpan").textContent=o.span.toFixed(1);
+  $("vNe").textContent=o.ne0.toFixed(1);
+  var res=runPipeline(o);state={params:o,result:res};
+  $("sMuTrue").textContent=(o.mu*1000).toFixed(2);
+  $("sMuHat").textContent=(res.muHat*1000).toFixed(2);
+  $("sR2").textContent=res.reg.r2.toFixed(3);
+  $("sTmrcaTrue").textContent=res.tmrcaTrue.toFixed(2);
+  $("sTmrcaHat").textContent=isFinite(res.tmrcaHat)?res.tmrcaHat.toFixed(2):"—";
+  $("sRF").textContent=res.rf;
+  drawRTT(res);drawTree(res);drawSky(res);
+  var lines=[];
+  for(var i=0;i<Math.min(4,o.nTip);i++)
+    lines.push(">S"+i+" 採樣 "+res.tips[i].time.toFixed(2)+" 年前\n"+seqToString(res.evo.seqs[i],90));
+  $("seqPreview").textContent=lines.join("\n");
+  return state;
+}
+["ntip","seqlen","mu","span","scenario","ne0","seed","skyG"].forEach(function(id){
+  var el=$(id);if(el){el.addEventListener("input",compute);el.addEventListener("change",compute);}});
+$("run").addEventListener("click",compute);
+compute();
+window.__app={mulberry32:mulberry32,makeNe:makeNe,simulateCoalescent:simulateCoalescent,
+ evolveSequences:evolveSequences,hamming:hamming,jc69Distance:jc69Distance,
+ linearRegression:linearRegression,neighborJoining:neighborJoining,treeSplits:treeSplits,
+ robinsonFoulds:robinsonFoulds,skylineEstimate:skylineEstimate,runPipeline:runPipeline,
+ seqToString:seqToString,compute:compute,getState:function(){return state;}};
+</script>
+</body>
+</html>
